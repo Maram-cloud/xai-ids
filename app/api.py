@@ -1,5 +1,5 @@
 """
-XAI-IDS · API REST (FastAPI) 
+XAI-IDS · API REST (FastAPI) au-dessus de backend.py
 Documentation Swagger générée automatiquement :  http://localhost:8000/docs   (ReDoc : /redoc)
 
 Lancement (racine du projet, venv activé) :
@@ -320,10 +320,3 @@ def assistant(id: str, q: Question):
                 {'role': 'user', 'content': q.question}]
     texte = ''.join(B.discuter(messages, temperature=0.3)).strip()
     return Reponse(question=q.question, reponse=texte, flux_cites=flux, flux_inexistants=absents)
-
-from fastapi.responses import RedirectResponse
-
-
-@app.get('/', include_in_schema=False)
-def accueil():
-    return RedirectResponse('/docs')

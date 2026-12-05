@@ -205,6 +205,22 @@ def shap_if_flux(i):
     return S.shap_if[i]
 
 
+@st.cache_resource
+def reference():
+    return B.charger_reference()
+
+
+def domaine():
+    """(taux de flux hors domaine, série par flux) pour le fichier en cours, ou (None, None) sans référence."""
+    ref = reference()
+    if ref is None or S.df is None:
+        return None, None
+    if S.get('_domaine_nom') != S.nom:
+        S['_domaine'] = B.hors_domaine(S.df, ref)
+        S['_domaine_nom'] = S.nom
+    return S['_domaine']
+
+
 @st.cache_data(ttl=15, show_spinner=False)
 def _ia_disponible():
     return B.ollama_statut()[0]
@@ -464,6 +480,10 @@ def resume_fichier():
     lim = d[d['limite']]
     if len(lim):
         lignes.append('Cas limites : ' + ', '.join(f'flux {i}' for i in lim.index[:8]))
+    taux, _ = domaine()
+    if taux is not None:
+        lignes.append(f"Part des flux hors du domaine d'entraînement du modèle : {pct(taux)}"
+                      + (' (décisions peu fiables sur ce fichier).' if taux >= 0.3 else '.'))
     if 'Label' in d.columns:
         juste = (d['Label'] != 'BENIGN') == (d['verdict'] == 'Attack')
         lignes.append('Étiquettes réelles : ' + ', '.join(f'{k} {v}' for k, v in d['Label'].value_counts().items())
@@ -556,6 +576,11 @@ def page_detection():
         boite(f'Analyse terminée : <b>{len(S.df)} flux</b> analysés dans <b>{e(S.nom)}</b>.', 'succes')
         if S.msg:
             boite(e(S.msg))
+        taux, _ = domaine()
+        if taux is not None and taux >= 0.3:
+            boite(f'<b>Fichier hors domaine :</b> {pct(taux)} des flux diffèrent nettement des données '
+                  "d'entraînement. Les décisions du modèle peuvent être peu fiables sur ce fichier : "
+                  'vérifiez-les avant de les utiliser.')
         i, l = flux_courant()
         st.html(html_resultat(i, l))
         if l['limite']:
@@ -620,9 +645,13 @@ def page_dashboard():
     kpi(k[1], 'Alertes', alertes, f'{pct(alertes / n)} du trafic', 'danger' if alertes else '')
     kpi(k[2], 'Flux inhabituels', int((d['IF'] == 'oui').sum()), "selon le détecteur d'anomalies")
     kpi(k[3], 'À vérifier', int(d['limite'].sum()), 'cas limites', 'warn' if d['limite'].any() else '')
+    taux, _ = domaine()
     if 'Label' in d.columns:
         kpi(k[4], 'Correctement classés', pct(((d['Label'] != 'BENIGN') == (d['verdict'] == 'Attack')).mean()),
             'selon les étiquettes réelles')
+    if taux is not None and taux >= 0.3:
+        boite(f'<b>Fichier hors domaine :</b> {pct(taux)} des flux diffèrent nettement des données '
+              "d'entraînement : les indicateurs ci-dessus sont à interpréter avec prudence.")
     st.write('')
 
     g1, g2 = st.columns([1.5, 1], gap='medium')
@@ -815,6 +844,10 @@ def fiche(i):
     st.html(html_resultat(i, l))
     if l['limite']:
         boite('Cas limite : une vérification humaine est recommandée.')
+    _, hd = domaine()
+    if hd is not None and bool(hd.get(i, False)):
+        boite('Ce flux sort du domaine connu du modèle : sa décision est à vérifier, même si la confiance '
+              'affichée est élevée.')
     t = st.tabs(['Explication', 'Classification', 'Facteurs de décision', 'Comportement inhabituel', 'Données brutes'])
     zone_texte = t[0].container()
     with t[1]:

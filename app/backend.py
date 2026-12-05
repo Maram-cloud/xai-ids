@@ -99,13 +99,44 @@ def charger_modeles():
     return rf, iso, shap.TreeExplainer(rf), list(cfg['cols']), float(cfg['seuil_if'])
 
 
+NOMS_2018 = {  # noms CSE-CIC-IDS2018 -> noms CIC-IDS2017
+    'Dst Port': 'Destination Port', 'Tot Fwd Pkts': 'Total Fwd Packets', 'Tot Bwd Pkts': 'Total Backward Packets',
+    'TotLen Fwd Pkts': 'Total Length of Fwd Packets', 'TotLen Bwd Pkts': 'Total Length of Bwd Packets',
+    'Fwd Pkt Len Max': 'Fwd Packet Length Max', 'Fwd Pkt Len Min': 'Fwd Packet Length Min',
+    'Fwd Pkt Len Mean': 'Fwd Packet Length Mean', 'Fwd Pkt Len Std': 'Fwd Packet Length Std',
+    'Bwd Pkt Len Max': 'Bwd Packet Length Max', 'Bwd Pkt Len Min': 'Bwd Packet Length Min',
+    'Bwd Pkt Len Mean': 'Bwd Packet Length Mean', 'Bwd Pkt Len Std': 'Bwd Packet Length Std',
+    'Flow Byts/s': 'Flow Bytes/s', 'Flow Pkts/s': 'Flow Packets/s',
+    'Fwd IAT Tot': 'Fwd IAT Total', 'Bwd IAT Tot': 'Bwd IAT Total',
+    'Fwd Header Len': 'Fwd Header Length', 'Bwd Header Len': 'Bwd Header Length',
+    'Fwd Pkts/s': 'Fwd Packets/s', 'Bwd Pkts/s': 'Bwd Packets/s',
+    'Pkt Len Min': 'Min Packet Length', 'Pkt Len Max': 'Max Packet Length', 'Pkt Len Mean': 'Packet Length Mean',
+    'Pkt Len Std': 'Packet Length Std', 'Pkt Len Var': 'Packet Length Variance',
+    'FIN Flag Cnt': 'FIN Flag Count', 'SYN Flag Cnt': 'SYN Flag Count', 'RST Flag Cnt': 'RST Flag Count',
+    'PSH Flag Cnt': 'PSH Flag Count', 'ACK Flag Cnt': 'ACK Flag Count', 'URG Flag Cnt': 'URG Flag Count',
+    'CWE Flag Cnt': 'CWE Flag Count', 'ECE Flag Cnt': 'ECE Flag Count',
+    'Pkt Size Avg': 'Average Packet Size', 'Fwd Seg Size Avg': 'Avg Fwd Segment Size',
+    'Bwd Seg Size Avg': 'Avg Bwd Segment Size',
+    'Fwd Byts/b Avg': 'Fwd Avg Bytes/Bulk', 'Fwd Pkts/b Avg': 'Fwd Avg Packets/Bulk', 'Fwd Blk Rate Avg': 'Fwd Avg Bulk Rate',
+    'Bwd Byts/b Avg': 'Bwd Avg Bytes/Bulk', 'Bwd Pkts/b Avg': 'Bwd Avg Packets/Bulk', 'Bwd Blk Rate Avg': 'Bwd Avg Bulk Rate',
+    'Subflow Fwd Pkts': 'Subflow Fwd Packets', 'Subflow Fwd Byts': 'Subflow Fwd Bytes',
+    'Subflow Bwd Pkts': 'Subflow Bwd Packets', 'Subflow Bwd Byts': 'Subflow Bwd Bytes',
+    'Init Fwd Win Byts': 'Init_Win_bytes_forward', 'Init Bwd Win Byts': 'Init_Win_bytes_backward',
+    'Fwd Act Data Pkts': 'act_data_pkt_fwd', 'Fwd Seg Size Min': 'min_seg_size_forward',
+    'Src IP': 'Source IP', 'Dst IP': 'Destination IP', 'Src Port': 'Source Port', 'Flow ID': 'Flow ID',
+}
+
+
 def lire_csv(fichier):
     if hasattr(fichier, 'seek'):
         fichier.seek(0)          # un fichier téléversé peut être relu à chaque rerun
     d = pd.read_csv(fichier, encoding='latin1', low_memory=False)
     d.columns = d.columns.str.strip()          # les CSV CIC-IDS2017 ont des espaces : " Flow Duration"
+    d = d.rename(columns={k: v for k, v in NOMS_2018.items() if k in d.columns and v not in d.columns})
     if 'Label' in d.columns:
+        d = d[d['Label'].astype(str).str.strip() != 'Label']      # en-tête répété (fichiers 2018)
         d['Label'] = d['Label'].astype(str).str.strip().str.replace('[^ -~]', '-', regex=True)
+        d.loc[d['Label'].str.lower().isin(['benign', 'normal']), 'Label'] = 'BENIGN'
     return d
 
 
@@ -354,3 +385,30 @@ def rediger_explication(ligne, sv_rf, sv_if, cols, modele=MODELE, url=OLLAMA_URL
             break
     return {'texte': meilleur[0], 'problemes': meilleur[1], 'essais': essai + 1,
             'duree': time.time() - debut, 'prompt': prompt}
+
+
+# ---------------------------------------------------------------- alerte « fichier hors domaine »
+def charger_reference():
+    """Intervalles [1 %, 99 %] de chaque caractéristique dans les données d'entraînement (si disponibles)."""
+    try:
+        cfg = json.loads((DATA / 'config_dashboard.json').read_text(encoding='utf-8'))
+        return cfg.get('reference') or None
+    except Exception:
+        return None
+
+
+def hors_domaine(d, ref, part_max=0.2):
+    """
+    Pour chaque flux, part des caractéristiques qui sortent de l'intervalle habituel de l'entraînement.
+    Un flux est « hors domaine » si plus de part_max (20 %) de ses caractéristiques en sortent.
+    Renvoie (taux de flux hors domaine dans le fichier, série booléenne par flux).
+    """
+    cols = [c for c, (lo, hi) in ref.items() if c in d.columns and hi > lo]   # ignore les colonnes quasi constantes
+    if not cols:
+        return 0.0, pd.Series(False, index=d.index)
+    X = d[cols].to_numpy(dtype=float)
+    lo = np.array([ref[c][0] for c in cols])
+    hi = np.array([ref[c][1] for c in cols])
+    dehors = ((X < lo) | (X > hi)).mean(axis=1) > part_max
+    serie = pd.Series(dehors, index=d.index)
+    return float(serie.mean()), serie
