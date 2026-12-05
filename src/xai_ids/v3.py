@@ -149,4 +149,4 @@ def expliquer_v3(expliquer, ligne, proba, s_if, seuil_if, sv_row, cols, max_retr
             break
         corr = '\n\nCORRECTION : ta réponse précédente a ces défauts : ' + '; '.join(pb) + '. Réécris-la.'
     v['problemes_restants'] = pb
-    return texte, v, essai
+    return texte, v, essai 
