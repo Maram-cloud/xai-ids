@@ -80,9 +80,22 @@ def scores(y, p):
                 fausses_alertes=float(((pred == 1) & (y == 0)).sum() / max((y == 0).sum(), 1)))
 
 
+PROFONDEUR = None  # réglée par --profondeur (None = arbres complets)
+
+
 def rf(n_arbres=100):
-    return RandomForestClassifier(n_estimators=n_arbres, max_depth=20, n_jobs=-1, random_state=0,
-                                  class_weight='balanced_subsample')
+    return RandomForestClassifier(n_estimators=n_arbres, max_depth=PROFONDEUR, min_samples_leaf=1, n_jobs=-1,
+                                  random_state=0, class_weight='balanced_subsample')
+
+
+def rappel_par_attaque(t, p, seuil=0.5):
+    """Rappel par étiquette d'origine (BENIGN = taux de bien classés normaux) et probabilité médiane."""
+    lignes = []
+    for lab, g in t.assign(p=p).groupby('Label'):
+        bien = (g.p < seuil).mean() if lab == 'BENIGN' else (g.p >= seuil).mean()
+        lignes.append(dict(etiquette=lab, n=len(g), bien_classes=round(float(bien), 4),
+                           p_mediane=round(float(g.p.median()), 3)))
+    return pd.DataFrame(lignes).sort_values('bien_classes')
 
 
 def main():
@@ -91,9 +104,14 @@ def main():
     ap.add_argument('--cic2018', required=True, help='dossier des CSV CSE-CIC-IDS2018 (ML)')
     ap.add_argument('--sortie', required=True)
     ap.add_argument('--max-par-fichier', type=int, default=150_000)
+    ap.add_argument('--toutes-caracteristiques', action='store_true',
+                    help="garder aussi les caractéristiques d'environnement (Init_Win_bytes…) dans le modèle final")
+    ap.add_argument('--profondeur', type=int, default=0, help='profondeur max des arbres (0 = illimitée)')
     ap.add_argument('--exclure', default='',
                     help="fichier 2018 dont le nom contient ce texte : mis de côté et utilisé comme test « jamais vu »")
     a = ap.parse_args()
+    global PROFONDEUR
+    PROFONDEUR = a.profondeur or None
     sortie = Path(a.sortie)
     sortie.mkdir(parents=True, exist_ok=True)
 
@@ -132,12 +150,19 @@ def main():
     # ---------------- 2. modèle final sur le mélange, évalué sur une partie réservée de CHAQUE jeu
     tout = pd.concat([d17, d18], ignore_index=True)
     app, test = train_test_split(tout, test_size=0.2, stratify=tout['jeu'] + tout['y'].astype(str), random_state=0)
+    if a.toutes_caracteristiques:
+        robustes = toutes
+        print('Modèle final : TOUTES les caractéristiques (environnement inclus)')
     final = rf(100).fit(app[robustes], app.y)
     res = []
     for jeu in ['2017', '2018']:
         t = test[test.jeu == jeu]
         res.append(dict(teste_sur=jeu, **scores(t.y.to_numpy(), final.predict_proba(t[robustes])[:, 1])))
         print(f'  modèle mélangé -> test {jeu} : {res[-1]}')
+        detail = rappel_par_attaque(t, final.predict_proba(t[robustes])[:, 1])
+        detail.to_csv(sortie / f'rappel_par_attaque_{jeu}.csv', index=False)
+        print(f'  détail par attaque (test {jeu}) :')
+        print(detail.to_string(index=False))
     if len(jamais_vu):
         res.append(dict(teste_sur='jour jamais vu (2018)',
                         **scores(jamais_vu.y.to_numpy(), final.predict_proba(jamais_vu[robustes])[:, 1])))
@@ -160,8 +185,9 @@ def main():
     (sortie / 'config_dashboard.json').write_text(json.dumps({
         'cols': robustes, 'seuil_if': seuil_if,
         'reference': {c: [float(ref.loc[0.01, c]), float(ref.loc[0.99, c])] for c in robustes},
-        'entrainement': 'CIC-IDS2017 + CSE-CIC-IDS2018, sans caractéristiques d\'environnement',
-        'retirees': [c for c in toutes if c in ENVIRONNEMENT]}, ensure_ascii=False, indent=1), encoding='utf-8')
+        'entrainement': 'CIC-IDS2017 + CSE-CIC-IDS2018, ' + ('toutes caractéristiques' if a.toutes_caracteristiques
+                                                              else 'sans caractéristiques d\'environnement'),
+        'retirees': [] if a.toutes_caracteristiques else [c for c in toutes if c in ENVIRONNEMENT]}, ensure_ascii=False, indent=1), encoding='utf-8')
     print(f'\nModèles et configuration écrits dans {sortie}. Copiez rf.joblib, iso.joblib et '
           'config_dashboard.json dans le dossier data/ du projet local.')
 
